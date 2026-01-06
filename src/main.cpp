@@ -1,83 +1,170 @@
-/* Ejercicio entregable 101
- Deben de utilizar este archivo los alumnos con c>=5, d<5, u>=5
- siendo c, d y u las tres últimas cifras del DNI 22000cdu -W
- Sensor de temperatura y motor paso a paso con potenciometro
- Para cambiar la temperatura haz click sobre el anemometro durante la simulacion
- rellenar vuestro nombre y DNI
- NOMBRE ALUMNO: XXXXX
- DNI: XXXXX
- ENLACE WOKWI: XXXXXXXXXXX
-*/
+/* Ejercicio entregable 100
+ * NOMBRE: DANIEL GRACIA BARRIERAS
+ * DNI: 73428630A
+ */
 
 #include <Stepper.h>
 #include <Arduino.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
+
 
 Stepper myStepper(200, 14, 27, 26, 25);
 
-const int encAPin = 23; // Pin para el canal A del encoder
-const int encBPin = 22; // Pin para el canal B del encoder
-const int encCPin = 16; // Pin para el canal C del encoder
-const int encDPin = 15; // Pin para el canal D del encoder
-const int tempPin = 4;  // Pin de datos del DS18B20 (OneWire)
 
+const int encAPin = 23; 
+const int encBPin = 22; 
+const int encCPin = 16; 
+const int encDPin = 15; 
+
+
+const int tempPin = 4;  
 OneWire oneWire(tempPin);
 DallasTemperature sensors(&oneWire);
 
-void setup()
-{
-  // put your setup code here, to run once:
+
+const char* ssid = "Wokwi-GUEST"; 
+const char* password = "";
+const char* mqtt_server = "broker.emqx.io";
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+const char* topic_temp = "sja003/invernadero/630/temperatura";
+const char* topic_hist = "sja003/invernadero/630/historico";
+
+
+int posActualMotor = 0;   
+long lastMsg = 0;         
+long lastHistoryUpdate = 0; 
+
+
+float historico[5] = {0.0, 0.0, 0.0, 0.0, 0.0}; 
+
+void setup_wifi();
+void reconnect();
+
+void setup() {
   Serial.begin(115200);
-  Serial.println("Hello, ESP32!");
-  myStepper.setSpeed(10);
+  
+  myStepper.setSpeed(60); 
+  
   pinMode(encAPin, INPUT);
   pinMode(encBPin, INPUT);
   pinMode(encCPin, INPUT);
   pinMode(encDPin, INPUT);
+  
   sensors.begin();
+  
+  setup_wifi();
+  client.setServer(mqtt_server, 1883);
 }
 
-void loop()
-{
-  // put your main code here, to run repeatedly:
-  // Avanza de 0 a 100 en pasos de 20 y muestra lecturas en cada punto
-  for (int pos = 0; pos <= 100; pos += 20)
-  {
-    myStepper.step(20);
-    delay(200);
+void loop() {
+  if (!client.connected()) {
+    reconnect();
+  }
+  client.loop();
+  
+  sensors.requestTemperatures(); 
+  float tempC = sensors.getTempCByIndex(0);
 
-    sensors.requestTemperatures();
-    const float tempC = sensors.getTempCByIndex(0);
+  // Validar rango del sensor (0 a 50 grados)
+  if(tempC < 0) tempC = 0;
+  if(tempC > 50) tempC = 50;
 
-    Serial.print(digitalRead(encAPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encBPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encCPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encDPin));
-    Serial.print(", ");
-    Serial.println(tempC);
+  
+  // Rango Temp: 0 a 50 ºC
+  // Rango Motor: 0 a 90 grados
+  // El motor tiene 200 pasos/vuelta (360º)
+  // 90º equivalen a: (200 / 360) * 90 = 50 pasos
+  
+  int posDeseada = map((int)tempC, 0, 50, 0, 50); // Mapeamos Temperatura (0-50) a Pasos (0-50)
+  
+  int pasosAMover = posDeseada - posActualMotor;
+  if (pasosAMover != 0) {
+    myStepper.step(pasosAMover);
+    posActualMotor = posDeseada;
+    
+    Serial.print("Temp: "); Serial.print(tempC);
+    Serial.print("C -> Motor Pos: "); Serial.println(posActualMotor);
   }
 
-  // Retrocede de 100 a 0 en pasos de 20 y muestra lecturas en cada punto
-  for (int pos = 100; pos >= 0; pos -= 20)
-  {
-    myStepper.step(-20);
-    delay(200);
+  int a = digitalRead(encAPin);
+  int b = digitalRead(encBPin);
+  int c = digitalRead(encCPin);
+  int d = digitalRead(encDPin);
+    
+  long now = millis();
+  if (now - lastMsg > 2000) {
+    lastMsg = now;
+    
+    char tempString[8];
+    dtostrf(tempC, 1, 2, tempString);
+    client.publish(topic_temp, tempString);
+    Serial.print("MQTT Publicado Temp: "); Serial.println(tempString);
+  }
 
-    sensors.requestTemperatures();
-    const float tempC = sensors.getTempCByIndex(0);
+  if (now - lastHistoryUpdate > 10000) { 
+    lastHistoryUpdate = now;
+    
+    for (int i = 0; i < 4; i++) {
+      historico[i] = historico[i+1];
+    }
+    
+    historico[4] = tempC;
 
-    Serial.print(digitalRead(encAPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encBPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encCPin));
-    Serial.print(", ");
-    Serial.print(digitalRead(encDPin));
-    Serial.print(", ");
-    Serial.println(tempC);
+    String json = "[";
+    for (int i = 0; i < 5; i++) {
+      json += String(historico[i]);
+      if (i < 4) json += ", ";
+    }
+    json += "]";
+ 
+    client.publish(topic_hist, json.c_str());
+    Serial.print("MQTT Publicado Historico: "); Serial.println(json);
   }
 }
+
+void setup_wifi() {
+  delay(10);
+  Serial.println();
+  Serial.print("Conectando a ");
+  Serial.println(ssid);
+
+  WiFi.mode(WIFI_STA); 
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("");
+  Serial.println("WiFi conectado");
+  Serial.println("IP address: ");
+  Serial.println(WiFi.localIP());
+}
+
+void reconnect() {
+  
+  while (!client.connected()) {
+    Serial.print("Intentando conexión MQTT...");
+    
+    String clientId = "ESP32Client-";
+    clientId += String(random(0xffff), HEX);
+    
+    if (client.connect(clientId.c_str())) {
+      Serial.println("conectado");
+    } else {
+      Serial.print("falló, rc=");
+      Serial.print(client.state());
+      Serial.println(" intentando en 5 segundos");
+      delay(5000);
+    }
+  }
+}
+
+
+
